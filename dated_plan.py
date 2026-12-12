@@ -236,7 +236,7 @@ def from_action_parts(text: str, today: date, actions: list) -> list[DatedTask]:
         if key in used:
             continue
         used.add(key)
-        difficulty = item.get("difficulty")
+        difficulty = item.get("difficulty") if "сложност" in normalized(parts[index]) else None
         priority = priority_hint(parts[index])
         made.append((index, DatedTask(title[0].upper() + title[1:], day.isoformat(),
                                      priority=priority if priority is not None else 2,

@@ -34,7 +34,7 @@ from ai import MAX_TEXT, AIParser, visible_text
 from dated_plan import (DatedTask, clear_clock, date_label, is_calendar_context, overlaps_dated,
                         resolve_day, revise_dated, wants_dated_plan)
 from db import DAILY_ONLY, MAX_RATING, Storage, change_restriction, unsettled_points
-from planner import DIFFICULTY, PRIORITY, Task, build_plan, fmt, fmt_duration, to_min
+from planner import PRIORITY, Task, build_plan, fmt, fmt_duration, to_min
 from schedule import DAYS, REPEAT, Rule, normalized, occurrences, overlaps, suggestion
 
 load_dotenv()
@@ -76,11 +76,6 @@ def main_kb() -> ReplyKeyboardMarkup:
 
 def btn(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=data)
-
-
-def difficulty_buttons(selected, callback):
-    return [btn(("✓ " if level == selected else "") + label, callback(level))
-            for level, label in DIFFICULTY.items()]
 
 
 def plan_period(days):
@@ -169,11 +164,8 @@ def draft_view(uid: int, new: list[Task], source_label: str, warnings: list[str]
                          ", ".join(f"{PRIORITY[t.priority][0]} {escape(visible_text(t.title))}" for t in plan.postponed))
     for w in warnings:
         parts.append(f"⚠️ {escape(visible_text(w))}")
-    parts.append("\nСложность" + (" для всех дел" if len(new) > 1 else "") + " можно выбрать по желанию.")
-    selected = new[0].difficulty if all(task.difficulty == new[0].difficulty for task in new) else None
     label, _, _ = plan_period([day_of(task.day).isoformat() for task in new])
-    rows = [difficulty_buttons(selected, lambda level: f"dl:{level}"),
-            [btn("Да, добавить", "ds")], [btn(label, "dc")]]
+    rows = [[btn("Да, добавить", "ds")], [btn(label, "dc")]]
     return "\n".join(parts), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -254,9 +246,9 @@ async def cb_menu_page(cb: CallbackQuery, state: FSMContext):
 
 def rating_text(uid: int, *, snapshot=None) -> str:
     r, total, done = snapshot if snapshot is not None else (db.ensure_user(uid)["rating"], *db.stats(uid))
-    rules = "\n".join(f"{ic} {name.lower()} важность: +{award:.2f} / "
+    rules = "\n".join(f"{ic} {DAY_PRIORITIES[priority]}: +{award:.2f} / "
                       f"{f'−{penalty:.2f}' if penalty else '0'} ★"
-                      for ic, name, award, penalty in PRIORITY.values())
+                      for priority, (ic, _, award, penalty) in PRIORITY.items())
     today = db.tasks(uid, day_of(0).isoformat())
     closing_note = "Рейтинг обновляется в 00:00 по твоему часовому поясу."
     if today:
@@ -389,12 +381,11 @@ def dated_lines(tasks: list[DatedTask], *, metadata=False) -> list[str]:
                 details.append(f"до {task.deadline}")
             if task.minutes is not None:
                 details.append(fmt_duration(task.minutes))
+            if not details:
+                details.append("без времени")
             if metadata:
-                details.append(PRIORITY[task.priority][1].lower() + " важность")
-                if task.difficulty is not None:
-                    details.append(DIFFICULTY[task.difficulty].lower() + " сложность")
-            when = f" · {' · '.join(details)}" if details else " · без времени"
-            lines.append(f"• {escape(visible_text(task.title))}{when}")
+                details.append(f"Важность: {DAY_PRIORITIES[task.priority]}")
+            lines.append(f"• {escape(visible_text(task.title))} · {' · '.join(details)}")
     return lines
 
 
@@ -413,14 +404,11 @@ def dated_preview(uid: int, tasks: list[DatedTask]) -> str:
 
 
 def dated_confirmation(uid, revision, tasks):
-    selected = tasks[0].difficulty if all(task.difficulty == tasks[0].difficulty for task in tasks) else None
     label, _, _ = plan_period([task.date for task in tasks])
     body = dated_preview(uid, tasks)
     if len(body) > 3900:
         body = body[:3900].rsplit("\n", 1)[0] + "\n…"
-    body += "\n\nСложность" + (" для всех дел" if len(tasks) > 1 else "") + " можно выбрать по желанию."
     return body, InlineKeyboardMarkup(inline_keyboard=[
-        difficulty_buttons(selected, lambda level: f"dated:level:{revision}:{level}"),
         [btn("Да, добавить", f"dated:save:{revision}")],
         [btn(label, f"dated:back:{revision}")],
     ])
@@ -516,13 +504,6 @@ async def cb_dated_plan(cb: CallbackQuery):
                 await cb.answer("Задача не найдена")
                 return
             tasks[index] = replace(tasks[index], priority=tasks[index].priority % 3 + 1)
-            revision = db.set_dated_plan(uid, tasks)
-        if action == "level":
-            level = int(args[0])
-            if level not in DIFFICULTY or all(task.difficulty == level for task in tasks):
-                await cb.answer("Эта сложность уже выбрана." if level in DIFFICULTY else "Выбери сложность в черновике.")
-                return
-            tasks = [replace(task, difficulty=level) for task in tasks]
             revision = db.set_dated_plan(uid, tasks)
         await cb.answer()
         await show(cb.message, *dated_confirmation(uid, revision, tasks), edit=action != "show")
@@ -623,11 +604,10 @@ def month_view(uid: int, draft: dict, page: int):
     page = max(0, min(page, pages - 1))
     week_start = monday + timedelta(weeks=page)
     week_end = week_start + timedelta(days=6)
-    difficulty = DIFFICULTY.get(rule.difficulty, "выбери уровень")
     lines = [
         f"<b>Всё верно?</b> · план на 30 дней · {first:%d.%m}–{last:%d.%m.%Y}",
         f"{escape(visible_text(rule.title))} · Всего занятий: <b>{len(slots)}</b>",
-        f"Сложность: {difficulty.lower()} · Приоритет: {PRIORITY[rule.priority][1].lower()}",
+        f"Важность: {DAY_PRIORITIES[rule.priority]}",
         f"\n<b>Неделя {page + 1}/{pages} · {max(first, week_start):%d.%m}–{min(last, week_end):%d.%m}</b>",
     ]
     for slot in slots:
@@ -652,7 +632,6 @@ def month_view(uid: int, draft: dict, page: int):
     buttons = [[btn("◀️", f"{prefix}:page:{page - 1}")] if page else [],
                [btn("▶️", f"{prefix}:page:{page + 1}")] if page + 1 < pages else []]
     rows = [buttons[0] + buttons[1]] if any(buttons) else []
-    rows.append(difficulty_buttons(rule.difficulty, lambda level: f"{prefix}:level{level}:{page}"))
     if conflicts:
         rows.append([btn("Добавить только свободные занятия", f"{prefix}:skip:{page}")])
     else:
@@ -755,12 +734,16 @@ async def answer_calendar_discussion(m: Message, state: FSMContext | None = None
         await m.bot.send_chat_action(m.chat.id, ChatAction.TYPING)
         clean = normalized(text)
         follow_up = discussion.FOLLOW_UP_CLOCK.fullmatch(clean)
+        clock_phrase = follow_up[1] if follow_up else None
         missing = clarification["missing"] if clarification else None
-        if missing == "time" and follow_up and discussion.EXACT_CLOCK.fullmatch(follow_up[1]):
-            text = follow_up[1]
-            follow_up = None
-        if missing == "context_clock" and not follow_up:
-            follow_up = discussion.EXACT_CLOCK.fullmatch(clean)
+        if missing == "time" and clock_phrase and discussion.EXACT_CLOCK.fullmatch(clock_phrase):
+            text = clock_phrase
+            clock_phrase = None
+        exact_clock = discussion.EXACT_CLOCK.fullmatch(clean)
+        draft = db.changes(uid, chat_id, stamp=stamp) if clock_phrase or exact_clock else None
+        add_draft = draft and draft[1]["op"] == "add"
+        if exact_clock and (missing == "context_clock" or (not missing and add_draft)):
+            clock_phrase = clean
         parts = discussion.command_parts(text)
         if len(parts) > 1:
             remembered = db.remembered_task(uid, chat_id, stamp)
@@ -782,10 +765,9 @@ async def answer_calendar_discussion(m: Message, state: FSMContext | None = None
             answer = "Какую задачу показать? Укажи её название и дату."
             proposed = discussion.question_payload(text, "restate")
             read = False
-        elif follow_up:
+        elif clock_phrase:
             read = False
-            draft = db.changes(uid, chat_id, stamp=stamp) if follow_up.re is discussion.FOLLOW_UP_CLOCK else None
-            if draft and draft[1]["op"] == "add":
+            if add_draft:
                 current = draft
                 tasks = current[1]["after"]
                 if len(tasks) != 1 or current[1].get("series"):
@@ -795,11 +777,7 @@ async def answer_calendar_discussion(m: Message, state: FSMContext | None = None
                 if task["date"] < moment.date().isoformat():
                     await m.answer("Дата в черновике уже прошла. Укажи новую дату для задачи.")
                     return
-                try:
-                    start = await discussion.contextual_time(ai, text, follow_up[1], task)
-                except Exception as error:
-                    logging.warning("Уточнение времени черновика: %s", type(error).__name__)
-                    start = None
+                start = discussion.follow_up_start(clock_phrase, task["start"])
                 if start is None:
                     await m.answer("Какое время начала поставить? Напиши, например, «на 15:00».")
                     return
@@ -810,7 +788,7 @@ async def answer_calendar_discussion(m: Message, state: FSMContext | None = None
                 if not task or task["day"] < moment.date().isoformat() or missing not in {None, "context_clock"}:
                     answer = "Какую задачу изменить? Укажи её название, дату и новое время."
                     proposed = discussion.question_payload(text, "restate")
-                elif start := await discussion.contextual_time(ai, text, follow_up[1] if follow_up.lastindex else text, task):
+                elif start := await discussion.contextual_time(ai, text, clock_phrase, task):
                     if start == task["start"]:
                         db.clear_clarification(uid, chat_id)
                         db.remember_tasks(uid, chat_id, [task["id"]], stamp)
@@ -960,12 +938,12 @@ def change_card(uid, chat_id, revision, *, compact=True):
         keyboard = [confirm + [btn("Отмена", f"chg:cancel:{revision}")]]
     else:
         keyboard = [confirm, [btn("Отменить черновик", f"chg:back:{revision}")]]
-    if operation == "add":
-        difficulties = {task["difficulty"] for task in change["after"]}
-        selected = next(iter(difficulties)) if len(difficulties) == 1 else None
-        keyboard.insert(0, difficulty_buttons(selected, lambda level: f"chg:level:{revision}:{level}"))
-        lines.append("\nСложность" + (" для всех дел" if len(change["after"]) > 1 else "") +
-                     " можно выбрать по желанию.")
+    if operation == "add" and len(change["after"]) == 1:
+        priority = change["after"][0]["priority"]
+        keyboard.insert(0, [
+            btn(("✓ " if level == priority else "") + label, f"chg:priority:{revision}:{level}")
+            for level, label in DAY_PRIORITIES.items()
+        ])
     if not compact:
         return lines, InlineKeyboardMarkup(inline_keyboard=keyboard)
     body = ""
@@ -997,7 +975,7 @@ async def show_changes(cb, revision):
 
 
 @router.callback_query(
-    F.data.regexp(r"^chg:(?:show|apply|cancel|back|level|prio|diff):[a-f0-9]{16}(?::[a-f0-9]{1,16})?$"),
+    F.data.regexp(r"^chg:(?:show|apply|cancel|back|level|priority|prio|diff):[a-f0-9]{16}(?::[a-f0-9]{1,16})?$"),
     F.message.chat.type == "private",
 )
 async def cb_changes(cb: CallbackQuery):
@@ -1007,7 +985,7 @@ async def cb_changes(cb: CallbackQuery):
         if action == "show":
             await show_changes(cb, revision)
             return
-        if action in {"prio", "diff", "level"}:
+        if action in {"prio", "diff", "level", "priority"}:
             current = db.changes(uid, cb.message.chat.id)
             if not current or current[0] != revision or current[1].get("chat_id", cb.message.chat.id) != cb.message.chat.id:
                 await cb.answer("Открой актуальный план.", show_alert=True)
@@ -1015,35 +993,35 @@ async def cb_changes(cb: CallbackQuery):
             change = current[1]
             tasks = change["after"]
             index = int(args[0]) if args and args[0].isdigit() else -1
-            if action == "level":
-                if change["op"] != "add" or index not in DIFFICULTY:
-                    await cb.answer("Выбери сложность в черновике добавления.")
+            if action == "prio":
+                if not 0 <= index < len(tasks):
+                    await cb.answer("Задача не найдена.", show_alert=True)
                     return
-                if all(task["difficulty"] == index for task in tasks):
-                    await cb.answer("Эта сложность уже выбрана.")
-                    return
-                for task in tasks:
-                    task["difficulty"] = index
+                priority = tasks[index]["priority"] % 3 + 1
+                for task in tasks if change.get("series") else [tasks[index]]:
+                    task["priority"] = priority
                 if change.get("rule"):
-                    change["rule"]["difficulty"] = index
-                new_revision = db.set_changes(uid, change, stamp=int(now().timestamp()))
-                card = change_card(uid, cb.message.chat.id, new_revision)
-                if card is None:
-                    await cb.answer("Расписание изменилось. Повтори запрос.", show_alert=True)
+                    change["rule"]["priority"] = priority
+                await show_changes(cb, db.set_changes(uid, change, stamp=int(now().timestamp())))
+                return
+            if action == "priority":
+                if change["op"] != "add" or len(tasks) != 1 or index not in DAY_PRIORITIES:
+                    await cb.answer("Выбери важность в черновике добавления.")
                     return
-                await cb.answer(f"Сложность: {DIFFICULTY[index].lower()}")
-                await show(cb.message, *card, edit=True)
+                if tasks[0]["priority"] == index:
+                    await cb.answer()
+                    return
+                tasks[0]["priority"] = index
+                if change.get("rule"):
+                    change["rule"]["priority"] = index
+                revision = db.set_changes(uid, change, stamp=int(now().timestamp()))
+            # Old difficulty buttons refresh the card without changing the draft.
+            card = change_card(uid, cb.message.chat.id, revision)
+            if card is None:
+                await cb.answer("Расписание изменилось. Повтори запрос.", show_alert=True)
                 return
-            if not 0 <= index < len(tasks):
-                await cb.answer("Задача не найдена.", show_alert=True)
-                return
-            key, cycle = ("priority", [1, 2, 3]) if action == "prio" else ("difficulty", [None, 1, 2, 3])
-            value = cycle[(cycle.index(tasks[index][key]) + 1) % len(cycle)]
-            for task in tasks if change.get("series") else [tasks[index]]:
-                task[key] = value
-            if change.get("rule"):
-                change["rule"][key] = value
-            await show_changes(cb, db.set_changes(uid, change, stamp=int(now().timestamp())))
+            await cb.answer()
+            await show(cb.message, *card, edit=True)
             return
         moment = now()
         status, count, applied = db.finish_changes(
@@ -1196,14 +1174,12 @@ async def menu_text(m, state, draft):
         result = (None, None)
     elif discussion.EXACT_CLOCK.fullmatch(clean):
         result = (clean.zfill(5), None)
-    else:
-        follow = discussion.FOLLOW_UP_CLOCK.fullmatch(clean) if step == "confirm" else None
+    elif follow := discussion.FOLLOW_UP_CLOCK.fullmatch(clean):
+        if start := discussion.follow_up_start(follow[1], task["start"]):
+            result = (start, None)
+    elif step == "time":
         try:
-            if follow:
-                start = await discussion.contextual_time(ai, text, follow[1], task)
-                result = (start, None) if start else None
-            elif step == "time":
-                result = await menu_model_time(text)
+            result = await menu_model_time(text)
         except Exception as error:
             logging.info("Разбор времени в меню: %s", type(error).__name__)
     if result is None:
@@ -1435,28 +1411,20 @@ async def free_text(m: Message, state: FSMContext):
 @router.callback_query(F.data.regexp(r"^d[pdl]:\d+$"))
 async def cb_draft_priority(cb: CallbackQuery, state: FSMContext):
     tasks, data = await load_draft(state)
-    i = int(cb.data.split(":")[1])
-    direct = cb.data.startswith("dl:")
-    if (tasks is None or cb.message.message_id != data.get("draft_anchor")
-            or (i not in DIFFICULTY if direct else i >= len(tasks))):
+    if tasks is None or cb.message.message_id != data.get("draft_anchor"):
         await cb.answer("Черновик устарел, отправь список дел заново", show_alert=True)
         return
-    if direct:
-        if all(task.difficulty == i for task in tasks):
-            await cb.answer("Эта сложность уже выбрана.")
+    if cb.data.startswith("dp:"):
+        i = int(cb.data.split(":")[1])
+        if i >= len(tasks):
+            await cb.answer("Задача не найдена.", show_alert=True)
             return
-        for task in tasks:
-            task.difficulty = i
-        label = f"Сложность: {DIFFICULTY[i].lower()}"
-    elif cb.data.startswith("dp:"):
         tasks[i].priority = {3: 2, 2: 1, 1: 3}[tasks[i].priority]
-        label = f"Важность: {PRIORITY[tasks[i].priority][1].lower()}"
+        await state.update_data(draft=[t.to_dict() for t in tasks])
+        await cb.answer(f"Важность: {DAY_PRIORITIES[tasks[i].priority]}")
     else:
-        tasks[i].difficulty = (tasks[i].difficulty or 0) % 3 + 1
-        label = f"Сложность: {DIFFICULTY[tasks[i].difficulty].lower()}"
-    await state.update_data(draft=[t.to_dict() for t in tasks])
+        await cb.answer()
     await show(cb.message, *draft_view(cb.from_user.id, tasks, data["source_label"], data["warnings"]), edit=True)
-    await cb.answer(label)
 
 
 @router.callback_query(F.data == "ds")

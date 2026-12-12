@@ -113,7 +113,8 @@ class DatedPlanningTest(unittest.TestCase):
                 self.assertEqual(len(tasks), 2)
                 self.assertTrue(all(t.start is None and t.deadline is None and t.minutes is None for t in tasks))
                 keyboard = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
-                self.assertEqual(keyboard[1][0].text, "Да, добавить")
+                self.assertEqual([[button.text for button in row] for row in keyboard],
+                                 [["Да, добавить"], ["К плану дня"]])
                 cb.data = f"dated:save:{initial[0]}"
                 run(bot.cb_dated_plan(cb))
                 self.assertEqual(reopened.stats(1), (1, 0))
@@ -123,7 +124,7 @@ class DatedPlanningTest(unittest.TestCase):
                 self.assertIn("Суббота, 05.12.2026", text)
                 self.assertIn("Пятница, 04.12.2026", text)
                 self.assertNotRegex(text, r"WORK IT|[0-9]:[0-9]|опозд|Qwen|Ollama")
-                self.assertEqual(reply.answer.await_args.kwargs["reply_markup"].inline_keyboard[1][0].text,
+                self.assertEqual(reply.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text,
                                  "Да, добавить")
                 self.assertEqual(reopened.stats(1), (1, 0))
                 cb.data = f"dated:save:{revision}"

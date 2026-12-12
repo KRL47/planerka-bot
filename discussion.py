@@ -73,9 +73,11 @@ WAIT = re.compile(r"\b(?:через\s+(?:неделю|одну\s+неделю|\d
 WEEK_SHIFT = re.compile(r"\bна\s+неделю(?:\s+вперед)?(?:\b|$)")
 TASK_WORDS = re.compile(r"\b(?:задач\w*|дела?|ее|это|эту)\b")
 FOLLOW_UP_CLOCK = re.compile(
-    rf"^(?:(?:а\s+)?давай\s+(?:тогда\s+)?|лучше\s+|перенеси\s+(?:ее|это|эту\s+задачу)\s+)?"
+    r"^(?:(?:а|ну|хотя|давай|тогда|лучше)[,\s]+)*"
+    r"(?:(?:поменяй|поменяем|измени|изменим|перенеси|перенесем|сдвинь|поставь)\s+"
+    r"(?:(?:время(?:\s+начала)?|начало|ее|его|это|эту\s+задачу|это\s+дело)\s+)?)?"
     rf"(?:на|в)\s+((?:\d{{1,2}}(?::\d{{2}})?|{HOUR_TOKEN})(?:\s+час(?:а|ов)?)?"
-    r"(?:\s+(?:утра|дня|вечера|ночи))?)[.!? ]*$"
+    r"(?:\s+(?:утра|дня|вечера|ночи))?)[,.!? ]*$"
 )
 EXACT_CLOCK = re.compile(r"(?:[01]?\d|2[0-3]):[0-5]\d")
 SHORT_ADD_HOUR = re.compile(rf"\bна\s+({HOUR_TOKEN}|[1-9]|1[0-2])(?=\s+на\s+{DURATION.pattern})", re.I)
@@ -203,18 +205,24 @@ def recurrence_missing(question):
     return "recurrence"
 
 
-async def contextual_time(ai, request, clock_phrase, task):
-    """Resolve a time-only reply using one verified task and no dialogue history."""
+def follow_up_start(clock_phrase, current_start):
     statement = clock_text(f"в {clock_phrase}")
     match = CLOCK.fullmatch(statement)
     if not match or int(match[2]) > 23:
         return None
-    expected = timing(statement)["start"]
     if match[3] is None and match[4] is None and 1 <= int(match[2]) <= 12:
-        if not task["start"]:
+        if not current_start:
             return None
-        hour = int(match[2]) % 12 + (12 if task["start"] >= "12:00" else 0)
-        expected = f"{hour:02d}:00"
+        hour = int(match[2]) % 12 + (12 if current_start >= "12:00" else 0)
+        return f"{hour:02d}:00"
+    return timing(statement)["start"]
+
+
+async def contextual_time(ai, request, clock_phrase, task):
+    """Resolve a time-only reply using one verified task and no dialogue history."""
+    expected = follow_up_start(clock_phrase, task["start"])
+    if expected is None:
+        return None
     response = await ai._complete([
         {"role": "system", "content": (
             "Извлеки только новое время начала; верни JSON с полем start в ЧЧ:ММ. "

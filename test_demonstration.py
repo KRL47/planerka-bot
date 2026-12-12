@@ -156,8 +156,16 @@ class DemonstrationTests(unittest.TestCase):
         self.ask("Тренировка")
         self.ask("14:00")
         old = state["menu"]["token"]
+        choices = self.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0]
+        self.assertEqual([button.text for button in choices], ["Очень важно", "Нужно", "Можно"])
         self.menu_click(f"menu:p2:{old}")
-        self.assertIn("15:00", self.ask("давай на три", {"start": "15:00"}))
+        preview = self.reply.answer.await_args.args[0]
+        self.assertIn("14:00", preview)
+        self.assertIn("Важность: Нужно", preview)
+        self.assertNotIn("Сложность", preview)
+        revised = self.ask("А давай на три")
+        self.assertIn("15:00", revised)
+        self.assertIn("Важность: Нужно", revised)
         new = state["menu"]["token"]
         self.menu_click(f"menu:yes:{old}")
         self.assertEqual(self.db.stats(UID), (0, 0))
@@ -168,10 +176,13 @@ class DemonstrationTests(unittest.TestCase):
         self.ask("Тренировка")
         self.ask("14:00")
         self.menu_click(f"menu:p2:{state['menu']['token']}")
-        self.ask("давай на три", {"start": "15:00"})
+        self.assertIn("15:00", self.ask("давай на три"))
+        self.assertIn("14:00", self.ask("хотя поменяй время на 2 часа дня ,"))
+        self.assertIn("15:00", self.ask("А давай на три"))
         self.menu_click(f"menu:yes:{state['menu']['token']}")
         row, = self.db.tasks(UID, "2026-12-09")
-        self.assertEqual((row["start"], row["minutes"]), ("15:00", None))
+        self.assertEqual((row["start"], row["minutes"], row["priority"], row["difficulty"]),
+                         ("15:00", None, 2, None))
 
     def test_menu_model_understands_range_and_only_suggests_priority(self):
         state = self.track_menu_state()
@@ -527,18 +538,44 @@ class DemonstrationTests(unittest.TestCase):
         self.assertEqual((task["day"], task["start"], task["minutes"]), ("2026-12-08", "19:00", 60))
 
 
-    def test_direct_confirmation_sets_difficulty_and_leaves_existing_rating_alone(self):
-        answer = self.ask("Добавь завтра тренировку в 14:00 на час", self.intent("add"),
-                          {"actions": [{"clause": 0, "title": "Тренировка"}]})
-        self.assertIn("Всё верно?", answer)
-        self.assertIn("14:00–15:00", answer)
+    def test_direct_confirmation_shows_only_importance_for_a_legacy_draft(self):
+        controls = [["Очень важно", "✓ Нужно", "Можно"], ["Да, добавить"], ["Отменить черновик"]]
+        answer = self.ask("завтра на тренировку", self.intent("add"),
+                          {"actions": [{"clause": 0, "title": "Тренировка", "difficulty": 2}]})
+        self.assertIn("Тренировка · без времени · Важность: Нужно", answer)
+        self.assertNotIn("Сложность", answer)
         keyboard = self.message.answer.await_args.kwargs["reply_markup"].inline_keyboard
-        self.assertEqual([[button.text for button in row] for row in keyboard],
-                         [["Лёгкая", "Средняя", "Сложная"], ["Да, добавить"], ["Отменить черновик"]])
+        self.assertEqual([[button.text for button in row] for row in keyboard], controls)
+        _, draft = self.db.changes(UID)
+        draft["after"][0].update(start="14:00", difficulty=2)
+        self.db.set_changes(UID, draft, stamp=int(NOW.timestamp()))
+        self.reopen()
+        answer = self.ask("Давай тренировку поменяем на 3 часа дня", self.intent("edit"))
+        self.assertIn("Всё верно?", answer)
+        self.assertIn("Тренировка · начало в 15:00 · Важность: Нужно", answer)
+        self.assertNotIn("Сложность", answer)
+        keyboard = self.message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual([[button.text for button in row] for row in keyboard], controls)
         initial = self.confirmation()
-        self.click(keyboard[0][2].callback_data)
+        revision = self.db.changes(UID)[0]
+        old_button = self.click(f"chg:level:{revision}:1")
+        old_button.answer.assert_awaited_once_with()
+        self.assertNotIn("Сложность", self.reply.edit_text.await_args.args[0])
+        refreshed = self.reply.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual([[button.text for button in row] for row in refreshed], controls)
+        self.assertEqual(self.db.changes(UID)[1]["after"][0]["difficulty"], 2)
+
+        priority_button = keyboard[0][0].callback_data
+        registered = next(handler for handler in bot.router.callback_query.handlers
+                          if handler.callback is bot.cb_changes)
+        event = SimpleNamespace(data=priority_button, message=SimpleNamespace(chat=self.message.chat))
+        self.assertTrue(run(registered.check(event))[0], priority_button)
+        self.click(priority_button)
+        preview = self.reply.edit_text.await_args.args[0]
+        self.assertIn("Важность: Очень важно", preview)
+        self.assertNotIn("Сложность", preview)
         updated = self.reply.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
-        self.assertEqual(updated[0][2].text, "✓ Сложная")
+        self.assertEqual([button.text for button in updated[0]], ["✓ Очень важно", "Нужно", "Можно"])
         self.assertEqual(self.db.stats(UID), (0, 0))
         stale = self.click(initial)
         self.assertIn("изменилось", stale.answer.await_args.args[0])
@@ -546,7 +583,8 @@ class DemonstrationTests(unittest.TestCase):
         self.click(updated_confirm)
         self.click(updated_confirm)
         task, = self.db.tasks(UID, "2026-12-09")
-        self.assertEqual((task["difficulty"], task["priority"]), (3, 2))
+        self.assertEqual((task["difficulty"], task["priority"], task["start"]), (2, 3, "15:00"))
+        self.assertIn("Тренировка · 15:00 · Очень важно", bot.plan_view(UID, 1)[0])
         self.assertEqual(self.db.ensure_user(UID)["rating"], 3.0)
         self.assertEqual(self.reply.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text,
                          "К плану дня")
@@ -697,8 +735,12 @@ class DemonstrationTests(unittest.TestCase):
                  self.intent("add"), {"actions": [{"clause": 0, "title": "Тренировка"}]})
         old_button = self.confirmation()
         self.reopen()
-        answer = self.ask("А давай тогда на три", {"start": "15:00"})
+        answer = self.ask("А давай тогда на три")
         self.assertIn("15:00–16:00", answer)
+        answer = self.ask("хотя поменяй время на 2 часа дня ,")
+        self.assertIn("14:00–15:00", answer)
+        self.assertIn("Важность: Нужно", answer)
+        self.assertIn("15:00–16:00", self.ask("15:00"))
         new_button = self.confirmation()
         self.assertNotEqual(old_button, new_button)
         self.click(old_button)
@@ -716,6 +758,7 @@ class DemonstrationTests(unittest.TestCase):
         ]})
         draft = self.db.changes(UID)
         self.assertIn("Какое дело в черновике", self.ask("А давай тогда на три"))
+        self.assertIn("Какое дело в черновике", self.ask("хотя поменяй время на 2 часа дня"))
         self.assertEqual(self.db.changes(UID), draft)
         self.assertEqual(self.db.stats(UID), (0, 0))
 
