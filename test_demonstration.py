@@ -133,7 +133,7 @@ class DemonstrationTests(unittest.TestCase):
             self.assertIn("Дело только сегодня", self.ask("Привет, какой сегодня план?"))
             for off, title in ((0, "Убери тренировку сегодня"), (1, "Чтение")):
                 self.open_add(off)
-                self.assertEqual(self.ask(title), "Во сколько начать?")
+                self.assertIn("Во сколько начать?", self.ask(title))
                 token = state["menu"]["token"]
                 if off == 0:
                     self.assertIn("Насколько", self.ask("20:00"))
@@ -149,6 +149,43 @@ class DemonstrationTests(unittest.TestCase):
                                  ("20:00" if off == 0 else None, None, 3))
             self.assertIn("удалить нельзя", self.ask("Убери тренировку сегодня"))
             model.assert_not_awaited()
+
+    def test_flexible_menu_and_priority_windows(self):
+        state = self.track_menu_state()
+        self.db.set_settings(UID, day_start="09:00", day_minutes=120)
+        tomorrow = TODAY + timedelta(days=1)
+        self.seed("Пара", tomorrow, 2, start="10:00")
+        self.seed("Прогулка", tomorrow, 1, start=None)
+        self.open_add(1)
+        self.ask("Доклад")
+        self.menu_click(f"menu:auto60:{state['menu']['token']}")
+        self.menu_click(f"menu:p3:{state['menu']['token']}")
+        self.menu_click(f"menu:yes:{state['menu']['token']}")
+        body, _ = bot.plan_view(UID, 1)
+        self.assertIn("Доклад · предлагаю 09:00–10:00", body)
+        self.assertIn("Прогулка · нет свободного окна", body)
+        self.assertEqual(self.db.stats(UID), (3, 0))
+        self.assertEqual(sum(r["start"] is None for r in self.db.tasks(UID, tomorrow.isoformat())), 2)
+
+    def test_flexible_today_rounds_and_respects_user(self):
+        state = self.track_menu_state()
+        self.seed("Чужая", TODAY, 3, OTHER, "10:00")
+        self.open_add(0)
+        self.ask("Чтение")
+        self.ask("на 45 минут")
+        self.menu_click(f"menu:p2:{state['menu']['token']}")
+        self.menu_click(f"menu:yes:{state['menu']['token']}")
+        with patch.object(bot, "now", return_value=NOW.replace(minute=2)):
+            body, _ = bot.plan_view(UID, 0)
+        self.assertIn("10:05–10:50", body)
+        self.assertNotIn("Чужая", body)
+
+    def test_fragmented_windows_allow_shorter_tasks(self):
+        from planner import Task, build_plan
+        result = build_plan([Task("Длинная", 3, 90), Task("Короткая", 1, 45)],
+                            "09:00", 180, occupied=((600, 660),))
+        self.assertEqual([s.task.title for s in result.slots], ["Короткая"])
+        self.assertEqual([t.title for t in result.postponed], ["Длинная"])
 
     def test_menu_followup_and_no_invalidate_old_confirmations(self):
         state = self.track_menu_state()

@@ -1,13 +1,4 @@
-"""Алгоритм формирования плана на день.
-
-Шаг 1 (отбор). Задачи сортируются по важности (высокая → низкая), при равной важности
-раньше идут задачи со сроком и более короткие. Задачи по очереди включаются в план,
-пока хватает свободного времени; остальные переносятся на следующий день.
-
-Шаг 2 (расписание). Отобранные задачи упорядочиваются: сначала задачи со сроком
-в порядке возрастания срока (правило «раньше срок – раньше делаем»), затем остальные
-по убыванию важности. Каждой задаче назначается время начала и окончания.
-"""
+"""Расписание на один день. Неразмещённые задачи остаются на выбранной дате."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
@@ -110,7 +101,7 @@ def build_plan(tasks: list[Task], day_start: str, day_minutes: int, now: Optiona
     )
     chosen, postponed, used = [], [], 0
     for t in order:
-        if used + t.minutes <= available:
+        if used + t.minutes <= available and any(b - a >= t.minutes for a, b in windows):
             chosen.append(t)
             used += t.minutes
         else:
@@ -119,15 +110,36 @@ def build_plan(tasks: list[Task], day_start: str, day_minutes: int, now: Optiona
     # шаг 2: расписание – сначала задачи со сроком (по сроку), затем по важности
     chosen.sort(key=lambda t: (to_min(t.deadline) if t.deadline else DAY_END_LIMIT, -t.priority))
     slots = []
-    for t in chosen:
-        window = next((i for i, (left, right) in enumerate(windows) if right - left >= t.minutes), None)
-        if window is None:
-            postponed.append(t)
-            continue
-        left, right = windows[window]
-        end = left + t.minutes
-        late = bool(t.deadline) and end > to_min(t.deadline)
-        slots.append(Slot(t, left, end, late))
-        windows[window] = (end, right)
+    remaining = []
+    # После фрагментации окон может остаться место для короткого дела.
+    for task in chosen + postponed:
+        for i, (left, right) in enumerate(windows):
+            end = left + task.minutes
+            if end <= right:
+                slots.append(Slot(task, left, end, bool(task.deadline) and end > to_min(task.deadline)))
+                windows[i] = (end, right)
+                break
+        else:
+            remaining.append(task)
     slots.sort(key=lambda slot: slot.start)
-    return Plan(slots=slots, postponed=postponed, start=start, available=available)
+    return Plan(slots=slots, postponed=remaining, start=start, available=available)
+
+
+def recommend(rows, settings, now=None, carry=0):
+    """Return suggested slots by persistent ID, without modifying saved tasks."""
+    occupied = [(0, carry)] if carry else []
+    flexible = {}
+    for row in rows:
+        if row["done"]:
+            continue
+        if row["start"]:
+            start = to_min(row["start"])
+            # An unknown end blocks the rest of the window conservatively.
+            end = start + row["minutes"] if row["minutes"] else DAY_END_LIMIT
+            occupied.append((start, end))
+        elif row["minutes"]:
+            flexible[row["id"]] = Task(row["title"], row["priority"], row["minutes"], row["deadline"])
+    plan = build_plan(list(flexible.values()), settings["day_start"], settings["day_minutes"],
+                      now, tuple(occupied))
+    by_task = {id(slot.task): slot for slot in plan.slots}
+    return {key: by_task.get(id(task)) for key, task in flexible.items()}

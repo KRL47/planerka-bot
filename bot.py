@@ -30,6 +30,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton, Inli
 from dotenv import load_dotenv
 
 import discussion
+from planner import recommend
 from ai import MAX_TEXT, AIParser, visible_text
 from dated_plan import (DatedTask, clear_clock, date_label, is_calendar_context, overlaps_dated,
                         resolve_day, revise_dated, wants_dated_plan)
@@ -181,13 +182,20 @@ MENU_PAGE_SIZE = 12
 DAY_PRIORITIES = {3: "Очень важно", 2: "Нужно", 1: "Можно"}
 
 
-def daily_lines(rows, *, first=1):
+def daily_lines(rows, *, first=1, suggestions=None):
     for number, task in enumerate(rows, first):
         title = escape(visible_text(task["title"])[:75])
         when = task["start"] or "без времени"
         if task["start"] and task["minutes"] is not None:
             end = to_min(task["start"]) + task["minutes"]
             when += f"–{fmt(end % 1440)}" + (" (+1 день)" if end >= 1440 else "")
+        if suggestions and task["id"] in suggestions:
+            slot = suggestions[task["id"]]
+            when = "нет свободного окна"
+            if slot:
+                when = f"предлагаю {fmt(slot.start)}–{fmt(slot.end)}"
+                if slot.late:
+                    when += " (после срока)"
         duration = f" · {fmt_duration(task['minutes'])}" if task["minutes"] is not None else ""
         deadline = f" · до {task['deadline']}" if task["deadline"] else ""
         status = "✅ выполнено" if task["done"] else "⬜ не выполнено"
@@ -205,15 +213,29 @@ def day_points(rows):
 
 def plan_view(uid: int, off: int, page=0):
     day = day_of(off)
-    return daily_plan(day, off, db.tasks(uid, day.isoformat()), page)
+    return daily_plan(day, off, db.tasks(uid, day.isoformat()), page, uid=uid)
 
 
-def daily_plan(day, off, rows, page=0):
+def daily_plan(day, off, rows, page=0, *, uid):
+    suggestions = {}
+    if any(not r["done"] and not r["start"] and r["minutes"] for r in rows):
+        moment = now()
+        current = moment.hour * 60 + moment.minute + int(bool(moment.second or moment.microsecond))
+        previous = db.tasks(uid, (day - timedelta(days=1)).isoformat())
+        carry = max((to_min(r["start"]) + r["minutes"] - 1440 for r in previous
+                     if r["start"] and r["minutes"] and not r["done"]), default=0)
+        settings = db.ensure_user(uid)
+        suggestions = recommend(rows, settings, current if off == 0 else None, max(0, carry))
     label = "сегодня" if off == 0 else "завтра"
     page = min(page, max(0, (len(rows) - 1) // MENU_PAGE_SIZE))
     first = page * MENU_PAGE_SIZE
     lines = [f"<b>План на {label}</b> · {day:%d.%m.%Y}",
-             *daily_lines(rows[first:first + MENU_PAGE_SIZE], first=first + 1)]
+             *daily_lines(rows[first:first + MENU_PAGE_SIZE], first=first + 1, suggestions=suggestions)]
+    if suggestions:
+        end = min(1440, to_min(settings["day_start"]) + settings["day_minutes"])
+        lines.append(f"Рекомендации на {settings['day_start']}–{fmt(end)} · /settings. Время пересчитывается при просмотре.")
+        if any(r["start"] and not r["minutes"] and not r["done"] for r in rows):
+            lines.append("У дела без длительности неизвестен конец. После его начала свободные окна не предлагаю.")
     if not rows:
         lines.append("Дел нет.")
     elif off == 0:
@@ -272,7 +294,7 @@ def settings_view(uid: int):
     u = db.ensure_user(uid)
     text = (f"⚙️ <b>Настройки</b>\n\nНачало рабочего интервала: <b>{u['day_start']}</b>\n"
             f"Длительность: <b>{fmt_duration(u['day_minutes'])}</b>\n\n"
-            "Интервал помогает разобрать запись вроде «на два на час», если в него попадает "
+            "В этом интервале подбираю время для дел без начала. Интервал помогает разобрать запись вроде «на два на час», если в него попадает "
             "только один вариант времени.\n"
             f"Часовой пояс: <b>{escape(chat_timezone.get().key)}</b>. Изменить его можно через /timezone.")
     starts = ["07:00", "08:00", "09:00", "10:00", "12:00"]
@@ -294,6 +316,9 @@ HELP = (
     "или нажми «Без времени». Выбери «Очень важно», «Нужно» или «Можно». "
     "Проверь черновик и нажми «Да, добавить» или «Нет». "
     "До сохранения можно уточнить время, например «А давай на три», если в черновике было 14:00.\n\n"
+    "<b>Подобрать время</b>\n"
+    "На вопрос о начале напиши «на 45 минут» или выбери длительность. В плане появится "
+    "рекомендация с учётом важности и свободных окон. Настройки интервала — /settings.\n\n"
     "<b>Сегодня</b>\n"
     "Нажми «Отметить выполненным» и выбери номер. У выполненного дела появится ✅. "
     "Если ошибся, выбери «Снять отметку» и номер дела до полуночи. "
@@ -669,7 +694,7 @@ def calendar_card(uid, page=0, first=None, last=None, *, remember_in=None):
         db.remember_tasks(uid, remember_in, [row["id"] for row in rows], int(now().timestamp()))
         if len(rows) == 1:
             db.clear_clarification(uid, remember_in)
-    body, keyboard = daily_plan(start, (start - today).days, rows)
+    body, keyboard = daily_plan(start, (start - today).days, rows, uid=uid)
     return body, keyboard, rows
 
 
@@ -1147,7 +1172,8 @@ async def menu_text(m, state, draft):
         task["title"] = text
         draft["step"] = "time"
         await state.update_data(menu=draft)
-        await m.answer("Во сколько начать?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        await m.answer("Во сколько начать? Для подбора окна укажи длительность, например «на 45 минут».", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [btn(f"{n} мин", f"menu:auto{n}:{draft['token']}") for n in (15, 30, 60)],
             [btn("Без времени", f"menu:none:{draft['token']}")], menu_cancel(draft),
         ]))
         return
@@ -1172,6 +1198,10 @@ async def menu_text(m, state, draft):
     result = None
     if step == "time" and clean == "без времени":
         result = (None, None)
+    elif step == "time" and (duration := re.fullmatch(r"(?:на )?(\d{1,4}) *(минуты?|минуту|минут|мин|час|часа|часов|ч)", clean)):
+        minutes = int(duration[1]) * (60 if duration[2].startswith("ч") else 1)
+        if 1 <= minutes <= 1440:
+            result = (None, minutes)
     elif discussion.EXACT_CLOCK.fullmatch(clean):
         result = (clean.zfill(5), None)
     elif follow := discussion.FOLLOW_UP_CLOCK.fullmatch(clean):
@@ -1256,7 +1286,7 @@ async def cb_menu_open(cb: CallbackQuery, state: FSMContext):
                InlineKeyboardMarkup(inline_keyboard=keyboard), edit=True)
 
 
-@router.callback_query(F.data.regexp(r"^menu:(?:yes|no|none|p[123]|pick):[a-f0-9]{12}(?::\d+)?$"),
+@router.callback_query(F.data.regexp(r"^menu:(?:yes|no|none|auto(?:15|30|60)|p[123]|pick):[a-f0-9]{12}(?::\d+)?$"),
                        F.message.chat.type == "private")
 async def cb_menu_step(cb: CallbackQuery, state: FSMContext):
     _, action, token, *args = cb.data.split(":")
@@ -1270,9 +1300,9 @@ async def cb_menu_step(cb: CallbackQuery, state: FSMContext):
         await state.update_data(menu=None)
         await cb.answer("Отменено.")
         await show(cb.message, *plan_view(uid, off), edit=True)
-    elif action == "none" and step == "time":
+    elif (action == "none" or action.startswith("auto")) and step == "time":
         draft["step"] = "priority"
-        draft["task"].update(start=None, minutes=None)
+        draft["task"].update(start=None, minutes=None if action == "none" else int(action[4:]))
         await state.update_data(menu=draft)
         await cb.answer()
         await show_menu_priority(cb.message, draft)

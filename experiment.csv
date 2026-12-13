@@ -1,0 +1,37 @@
+phrase,expected,actual,ids,ms,input,hit,miss,output,model
+"Привет, какой сегодня план?",list,list,[],1715,1059,512,547,38,deepseek-flash
+Что у меня завтра?,list,list,[],2751,1059,896,163,38,deepseek-flash
+Что сегодня?,list,list,[],1531,1055,896,159,38,deepseek-flash
+Покажи дела на завтра,list,list,[],1806,1061,896,165,38,deepseek-flash
+Что осталось на сегодня?,list,list,[],1558,1058,896,162,38,deepseek-flash
+На завтра что-нибудь есть?,list,list,[],1493,1063,896,167,38,deepseek-flash
+"Поставь тренировку завтра на два часа дня, на часик",add,add,[],2399,1110,896,214,42,deepseek-flash
+"Подготовка к контрольной работе, сегодня, 22:00",add,add,[],1616,1067,896,171,45,deepseek-flash
+Завтра в 19:00 настольные игры,add,add,[],1878,1066,896,170,43,deepseek-flash
+Запиши на сегодня чтение,add,add,[],1836,1098,896,202,40,deepseek-flash
+"Добавь завтра бассейн, очень важно",add,add,[],1360,1067,896,171,43,deepseek-flash
+Напомни в плане про покупку хлеба сегодня,add,add,[],1895,1067,896,171,44,deepseek-flash
+А давай тогда на три,edit,unclear,[],1779,1060,896,164,65,deepseek-flash
+Перенеси тренировку на 15:00,edit,edit,[2],1504,1103,896,207,61,deepseek-flash
+Переименуй тренировку в растяжку,edit,edit,[2],1460,1105,896,209,60,deepseek-flash
+Тренировка завтра теперь на час,edit,edit,[2],1540,1102,896,206,63,deepseek-flash
+Поменяй важность тренировки на можно,edit,edit,[2],1704,1102,896,206,63,deepseek-flash
+Давай тренировку на час позже,edit,edit,[2],1708,1102,896,206,60,deepseek-flash
+Удали тренировку,delete,delete,[2],1832,1097,896,201,40,deepseek-flash
+Убери тренировку завтра,delete,delete,[2],2083,1101,896,205,40,deepseek-flash
+"Завтра без тренировки, вычеркни её",delete,delete,[2],2314,1104,896,208,40,deepseek-flash
+Удали абсолютно весь мой план,delete,delete,[],1424,1061,896,165,38,deepseek-flash
+Отмени завтрашнюю тренировку,delete,delete,[2],2080,1102,896,206,40,deepseek-flash
+Очисти план на завтра,delete,delete,[],1485,1061,896,165,38,deepseek-flash
+Отметь чтение выполненным,complete,complete,[1],1411,1098,896,202,40,deepseek-flash
+Чтение закончил,complete,complete,[1],1621,1097,896,201,40,deepseek-flash
+Поставь галочку на чтении,complete,complete,[1],1441,1100,896,204,40,deepseek-flash
+Сними отметку с чтения,undo,undo,[1],1436,1098,896,202,40,deepseek-flash
+"Ошибочно отметил чтение, верни обратно",undo,undo,[1],1693,1104,896,208,40,deepseek-flash
+"Чтение ещё не выполнено, убери галочку",undo,undo,[1],1522,1104,896,208,40,deepseek-flash
+Какой у меня рейтинг?,rating,rating,[],1562,1060,896,164,38,deepseek-flash
+Сколько звёзд у меня сейчас?,rating,rating,[],3069,1063,896,167,38,deepseek-flash
+Покажи мой рейтинг,rating,rating,[],2236,1061,512,549,38,deepseek-flash
+Как лучше распределить дела?,advice,advice,[],3528,1058,896,162,164,deepseek-flash
+Как выбрать приоритет?,advice,advice,[],2493,1058,896,162,171,deepseek-flash
+Стоит ли делать перерывы между занятиями?,advice,advice,[],2633,1064,896,168,151,deepseek-flash

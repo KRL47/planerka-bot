@@ -880,6 +880,8 @@ class AIParser:
                 response.raise_for_status()
                 result = await response.json()
 
+        self.last_usage = result.get("usage", {})
+        self.response_model = result.get("model", self.model)
         choice = result["choices"][0]
         content = choice["message"].get("content") or ""
         if choice.get("finish_reason") == "length" or not content.strip():
