@@ -136,7 +136,9 @@ class DemonstrationTests(unittest.TestCase):
                 self.assertIn("Во сколько начать?", self.ask(title))
                 token = state["menu"]["token"]
                 if off == 0:
-                    self.assertIn("Насколько", self.ask("20:00"))
+                    self.assertIn("Сколько длится дело?", self.ask("20:00"))
+                    self.menu_click(f"menu:skip:{token}")
+                    token = state["menu"]["token"]
                 else:
                     self.menu_click(f"menu:none:{token}")
                 self.menu_click(f"menu:p3:{token}")
@@ -192,6 +194,7 @@ class DemonstrationTests(unittest.TestCase):
         self.open_add(1)
         self.ask("Тренировка")
         self.ask("14:00")
+        self.ask("час")
         old = state["menu"]["token"]
         choices = self.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0]
         self.assertEqual([button.text for button in choices], ["Очень важно", "Нужно", "Можно"])
@@ -212,6 +215,7 @@ class DemonstrationTests(unittest.TestCase):
         self.open_add(1)
         self.ask("Тренировка")
         self.ask("14:00")
+        self.menu_click(f"menu:dur60:{state['menu']['token']}")
         self.menu_click(f"menu:p2:{state['menu']['token']}")
         self.assertIn("15:00", self.ask("давай на три"))
         self.assertIn("14:00", self.ask("хотя поменяй время на 2 часа дня ,"))
@@ -219,7 +223,7 @@ class DemonstrationTests(unittest.TestCase):
         self.menu_click(f"menu:yes:{state['menu']['token']}")
         row, = self.db.tasks(UID, "2026-12-09")
         self.assertEqual((row["start"], row["minutes"], row["priority"], row["difficulty"]),
-                         ("15:00", None, 2, None))
+                         ("15:00", 60, 2, None))
 
     def test_menu_model_understands_range_and_only_suggests_priority(self):
         state = self.track_menu_state()
@@ -234,6 +238,31 @@ class DemonstrationTests(unittest.TestCase):
         self.menu_click(f"menu:yes:{token}")
         row, = self.db.tasks(UID, "2026-12-09")
         self.assertEqual((row["start"], row["minutes"], row["priority"]), ("20:00", 60, 1))
+
+    def test_fixed_start_prompts_for_duration_before_priority(self):
+        state = self.track_menu_state()
+        existing = self.seed("тренировка", TODAY + timedelta(days=1), 2, start="19:00")
+        self.open_add(1)
+        self.ask("Тренировка")
+        self.assertIn("Сколько длится дело?", self.ask("17:00"))
+        token = state["menu"]["token"]
+        self.menu_click(f"menu:auto30:{token}")
+        self.ask("не знаю")
+        self.assertEqual(state["menu"]["step"], "duration")
+        answer = self.ask("67 минут")
+        self.assertIn("17:00 · 67 мин", answer)
+        self.assertIn("Насколько важное дело?", answer)
+        self.menu_click(f"menu:no:{token}")
+        self.assertEqual(state["menu"]["step"], "priority")
+        token = state["menu"]["token"]
+        self.menu_click(f"menu:p2:{token}")
+        self.assertIn("17:00 · 1 ч 7 мин", self.reply.answer.await_args.args[0])
+        self.assertEqual(self.db.stats(UID), (1, 0))
+        self.menu_click(f"menu:yes:{token}")
+        self.menu_click(f"menu:yes:{token}")
+        row, original = self.db.tasks(UID, "2026-12-09")
+        self.assertEqual((original["id"], original["start"]), (existing, "19:00"))
+        self.assertEqual((row["title"], row["start"], row["minutes"]), ("Тренировка", "17:00", 67))
 
     def test_generated_menu_buttons_match_aiogram_filters(self):
         body, markup = bot.plan_view(UID, 1)
@@ -284,6 +313,8 @@ class DemonstrationTests(unittest.TestCase):
         self.open_add(1)
         self.ask("Учёба")
         self.ask("20:00")
+        old = state["menu"]["token"]
+        self.menu_click(f"menu:skip:{old}")
         old = state["menu"]["token"]
         self.menu_click(f"menu:p2:{old}")
         with patch.object(bot, "now", return_value=NOW.replace(hour=0) + timedelta(days=1)):

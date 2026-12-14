@@ -313,7 +313,8 @@ HELP = (
     "Для каждого дела показаны номер, время, важность и отметка выполнения.\n\n"
     "<b>Добавить дело</b>\n"
     "Открой нужный день → «Добавить дело». Введи название и время, например 20:00, "
-    "или нажми «Без времени». Выбери «Очень важно», «Нужно» или «Можно». "
+    "или нажми «Без времени». Если указал начало, бот спросит, сколько длится дело. "
+    "Можно выбрать «Пропустить». Затем выбери «Очень важно», «Нужно» или «Можно». "
     "Проверь черновик и нажми «Да, добавить» или «Нет». "
     "До сохранения можно уточнить время, например «А давай на три», если в черновике было 14:00.\n\n"
     "<b>Подобрать время</b>\n"
@@ -1161,6 +1162,26 @@ async def menu_model_time(text):
     return start, minutes
 
 
+def duration_answer(text):
+    value = normalized(text).removeprefix("на ").strip()
+    if len(value) > 60:
+        return None
+    if value == "полтора часа":
+        return 90
+    if re.fullmatch(r"[0-9]{1,4}", value):
+        minutes = int(value)
+    elif clock := re.fullmatch(r"(\d{1,2}):([0-5]\d)", value):
+        minutes = int(clock[1]) * 60 + int(clock[2])
+    elif parts := re.fullmatch(r"(?:([0-9]{1,2})\s*(?:час(?:а|ов)?|ч)|час)\s*"
+                               r"([0-5]?\d)(?:\s*(?:минут[уы]?|мин))?", value):
+        minutes = int(parts[1] or 1) * 60 + int(parts[2])
+    elif discussion.DURATION.fullmatch(value):
+        return discussion.timing(value).get("minutes")
+    else:
+        return None
+    return minutes if 1 <= minutes <= 1440 else None
+
+
 async def menu_text(m, state, draft):
     text = m.text.strip()
     task = draft["task"]
@@ -1172,10 +1193,23 @@ async def menu_text(m, state, draft):
         task["title"] = text
         draft["step"] = "time"
         await state.update_data(menu=draft)
-        await m.answer("Во сколько начать? Для подбора окна укажи длительность, например «на 45 минут».", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        await m.answer("Во сколько начать? Напиши время, например 20:00.\n\n"
+                       "Хочешь, чтобы я подобрал время? Выбери длительность ниже или напиши «на 45 минут».",
+                       reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [btn(f"{n} мин", f"menu:auto{n}:{draft['token']}") for n in (15, 30, 60)],
             [btn("Без времени", f"menu:none:{draft['token']}")], menu_cancel(draft),
         ]))
+        return
+    if step == "duration":
+        minutes = duration_answer(text)
+        if minutes is None:
+            await m.answer("Напиши длительность, например «45 минут», «час» или «1 час 30 минут».")
+            return
+        task["minutes"] = minutes
+        draft["token"] = uuid4().hex[:12]
+        draft["step"] = "priority"
+        await state.update_data(menu=draft)
+        await show_menu_priority(m, draft)
         return
     if step == "priority":
         hint = ""
@@ -1195,6 +1229,7 @@ async def menu_text(m, state, draft):
         await m.answer("Выбери дело кнопкой с номером.")
         return
     clean = normalized(text)
+    clock_input = clean.removeprefix("начать в ").removeprefix("в ") if step == "time" else clean
     result = None
     if step == "time" and clean == "без времени":
         result = (None, None)
@@ -1202,8 +1237,8 @@ async def menu_text(m, state, draft):
         minutes = int(duration[1]) * (60 if duration[2].startswith("ч") else 1)
         if 1 <= minutes <= 1440:
             result = (None, minutes)
-    elif discussion.EXACT_CLOCK.fullmatch(clean):
-        result = (clean.zfill(5), None)
+    elif discussion.EXACT_CLOCK.fullmatch(clock_input):
+        result = (clock_input.zfill(5), None)
     elif follow := discussion.FOLLOW_UP_CLOCK.fullmatch(clean):
         if start := discussion.follow_up_start(follow[1], task["start"]):
             result = (start, None)
@@ -1218,6 +1253,15 @@ async def menu_text(m, state, draft):
     task["start"] = result[0]
     if step == "time":
         task["minutes"] = result[1]
+        if task["start"] and task["minutes"] is None:
+            draft["step"] = "duration"
+            await state.update_data(menu=draft)
+            await m.answer("Сколько длится дело? Выбери длительность или напиши свою, например «45 минут».",
+                           reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                               [btn(f"{n} мин", f"menu:dur{n}:{draft['token']}") for n in (15, 30, 60)],
+                               [btn("Пропустить", f"menu:skip:{draft['token']}")], menu_cancel(draft),
+                           ]))
+            return
         draft["step"] = "priority"
         await state.update_data(menu=draft)
         await show_menu_priority(m, draft)
@@ -1228,7 +1272,14 @@ async def menu_text(m, state, draft):
 
 
 async def show_menu_priority(m, draft, hint=""):
-    await m.answer(hint + "Насколько важное дело?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+    task = draft["task"]
+    details = [escape(task["title"])]
+    if task["start"]:
+        details.append(task["start"])
+    if task["minutes"] is not None:
+        details.append(f"{task['minutes']} мин")
+    summary = " · ".join(details)
+    await m.answer(f"{summary}\n{hint}Насколько важное дело?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
         [btn(label, f"menu:p{priority}:{draft['token']}") for priority, label in DAY_PRIORITIES.items()],
         menu_cancel(draft),
     ]))
@@ -1286,7 +1337,7 @@ async def cb_menu_open(cb: CallbackQuery, state: FSMContext):
                InlineKeyboardMarkup(inline_keyboard=keyboard), edit=True)
 
 
-@router.callback_query(F.data.regexp(r"^menu:(?:yes|no|none|auto(?:15|30|60)|p[123]|pick):[a-f0-9]{12}(?::\d+)?$"),
+@router.callback_query(F.data.regexp(r"^menu:(?:yes|no|none|skip|(?:auto|dur)(?:15|30|60)|p[123]|pick):[a-f0-9]{12}(?::\d+)?$"),
                        F.message.chat.type == "private")
 async def cb_menu_step(cb: CallbackQuery, state: FSMContext):
     _, action, token, *args = cb.data.split(":")
@@ -1303,6 +1354,13 @@ async def cb_menu_step(cb: CallbackQuery, state: FSMContext):
     elif (action == "none" or action.startswith("auto")) and step == "time":
         draft["step"] = "priority"
         draft["task"].update(start=None, minutes=None if action == "none" else int(action[4:]))
+        await state.update_data(menu=draft)
+        await cb.answer()
+        await show_menu_priority(cb.message, draft)
+    elif step == "duration" and (action == "skip" or action.startswith("dur")):
+        draft["task"]["minutes"] = None if action == "skip" else int(action[3:])
+        draft["token"] = uuid4().hex[:12]
+        draft["step"] = "priority"
         await state.update_data(menu=draft)
         await cb.answer()
         await show_menu_priority(cb.message, draft)
